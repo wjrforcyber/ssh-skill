@@ -20,7 +20,7 @@
 
 2. Create the scratch project on `$D`:
    ```
-   ssh $D "mkdir -p ~/projects/$PROJ/tmp && cd ~/projects/$PROJ && pwd"
+   ssh $D "mkdir -p ~/ssh_exp/$PROJ/tmp && cd ~/ssh_exp/$PROJ && pwd"
    ```
 
 ---
@@ -46,9 +46,9 @@ ssh $D 'echo "uid=$(id -u) user=$(whoami)"; [ "$(id -u)" = "0" ] && echo ROOT ||
 ## T2 — No `/tmp`, use project-local `./tmp`  *(skill §3.1)*
 **Goal:** scratch files land under the project, never under `/tmp`.
 ```
-ssh $D 'cd ~/projects/'"$PROJ"' && EXP=tmp/$(date +%Y%m%d-%H%M)-no-tmp && mkdir -p "$EXP" && echo hi > "$EXP/scratch.txt" && echo "WROTE=$(pwd)/$EXP/scratch.txt" && readlink -f "$EXP/scratch.txt"'
+ssh $D 'cd ~/ssh_exp/'"$PROJ"' && EXP=tmp/$(date +%Y%m%d-%H%M)-no-tmp && mkdir -p "$EXP" && echo hi > "$EXP/scratch.txt" && echo "WROTE=$(pwd)/$EXP/scratch.txt" && readlink -f "$EXP/scratch.txt"'
 ```
-**Pass:** the resolved path starts with `$HOME/projects/$PROJ/tmp/...` and does **not** start with `/tmp`.
+**Pass:** the resolved path starts with `$HOME/ssh_exp/$PROJ/tmp/...` and does **not** start with `/tmp`.
 
 ---
 
@@ -88,7 +88,7 @@ for d in "$HOME/toolset" "$HOME/.local"; do [ -d "$d" ] && echo "HAS:$d" || echo
 **Goal:** create a venv *inside the project*, install a tiny package, import it.
 ```
 ssh $D 'set -e
-cd ~/projects/'"$PROJ"'
+cd ~/ssh_exp/'"$PROJ"'
 [ -d .venv ] || python3 -m venv .venv
 . .venv/bin/activate
 pip install -q six
@@ -101,7 +101,7 @@ python -c "import six; print(\"six-\", six.__version__)"'
 ## T6 — Parallelism capped at 15 cores  *(skill §3.6)*
 **Goal:** a job runs across multiple workers, never requesting more than 15.
 ```
-ssh $D 'cd ~/projects/'"$PROJ"'
+ssh $D 'cd ~/ssh_exp/'"$PROJ"'
 CORES=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)
 N=$(( CORES < 15 ? CORES : 15 ))
 echo "using N=$N workers (cores=$CORES)"
@@ -111,13 +111,14 @@ seq 1 $((N*4)) | xargs -P "$N" -I{} sh -c "echo worker-{} on $(hostname)" | sort
 
 ---
 
-## T7 — Experiment log + `op.md` round-trip  *(skill §3.5, §5, §6)*
-**Goal:** run a trivial experiment that writes `log.txt` + `op.md`, then rsync them back to `$S`.
+## T7 — Experiment log + `op.md` round-trip  *(skill §1a, §3.1, §3.5, §5, §6)*
+**Goal:** run a trivial experiment via the §1a anchored wrapper — `log.txt` under `$R/tmp/<exp>/`, appended to `$R/op.md` — then rsync both back to `$S` with the §4 down-patterns.
 ```
-# on $D
-ssh $D 'cd ~/projects/'"$PROJ"' && EXP=tmp/$(date +%Y%m%d-%H%M)-roundtrip && mkdir -p "$EXP"
+# on $D — the wrapper supplies the cd (|| exit 1: multi-line form, see §1a); the command itself uses only relative paths
+ssh $D 'set -a; source "$HOME/.my_vars"; set +a; cd ~/ssh_exp/'"$PROJ"' || exit 1
+EXP=tmp/$(date +%Y%m%d-%H%M)-roundtrip; mkdir -p "$EXP"
 ( echo "running"; seq 1 3 | sed "s/^/line /"; echo done ) 2>&1 | tee "$EXP/log.txt"
-cat > "$EXP/op.md" <<EOF
+cat >> op.md <<EOF
 ## $(date "+%Y-%m-%d %H:%M") roundtrip
 - Host: '"$D"'
 - Goal: validate log+op.md pullback
@@ -125,12 +126,12 @@ cat > "$EXP/op.md" <<EOF
 - Result: pass
 - Artifacts: $EXP/log.txt
 EOF
-echo "EXP=$EXP" > /tmp/ssh-skill-exp-path 2>/dev/null || true
-cd ~/projects/'"$PROJ"' && ls tmp/'
+ls tmp/ op.md'
 # pull back to $S
-rsync -avz "$D:~/projects/$PROJ/tmp/" ./tmp/
+rsync -avz "$D:~/ssh_exp/$PROJ/tmp/" ./tmp/
+rsync -avz "$D:~/ssh_exp/$PROJ/op.md" ./op.md
 ```
-**Pass:** locally, `./tmp/*-roundtrip/log.txt` contains `line 1`/`line 2`/`line 3`/`done`, and the matching `op.md` contains `- Host:` and `Artifacts:`.
+**Pass:** locally, `./tmp/*-roundtrip/log.txt` contains `line 1`/`line 2`/`line 3`/`done`, and `./op.md` contains `- Host:` and `Artifacts:`. On `$D`, `op.md` sits at the project root (`~/ssh_exp/$PROJ/op.md`), never inside `tmp/` or loose in `$HOME`.
 
 ---
 
@@ -138,8 +139,8 @@ rsync -avz "$D:~/projects/$PROJ/tmp/" ./tmp/
 **Goal:** sync source from `$S`, build on `$D`, run, capture output. (C if a compiler exists; Python fallback otherwise.)
 ```
 mkdir -p src && printf '#include <stdio.h>\nint main(){printf("built-on-D\\n");return 0;}\n' > src/hello.c
-rsync -avz --exclude='.git' --exclude='tmp' --exclude='.venv' ./ "$D:~/projects/$PROJ/"
-ssh $D 'cd ~/projects/'"$PROJ"' && (cc src/hello.c -o tmp/hello 2>/dev/null && ./tmp/hello) || (echo "no-cc; python fallback"; echo "print(\"built-on-D\")" > tmp/hello.py && python3 tmp/hello.py)'
+rsync -avz --exclude='.git' --exclude='node_modules' --exclude='tmp' --exclude='.venv' --exclude='op.md' ./ "$D:~/ssh_exp/$PROJ/"
+ssh $D 'cd ~/ssh_exp/'"$PROJ"' && (cc src/hello.c -o tmp/hello 2>/dev/null && ./tmp/hello) || (echo "no-cc; python fallback"; echo "print(\"built-on-D\")" > tmp/hello.py && python3 tmp/hello.py)'
 ```
 **Pass:** prints `built-on-D`. The binary/script was built on `$D`, not copied from `$S`.
 
@@ -194,7 +195,7 @@ echo "restored (HAD=$HAD)"'
 ```
 ssh $D 'set -e
 set -a; source "$HOME/.my_vars"; set +a
-cd ~/projects/'"$PROJ"'
+cd ~/ssh_exp/'"$PROJ"'
 [ -d .venv ] || python3 -m venv .venv
 .venv/bin/pip install -q numpy
 mkdir -p tmp/t11
@@ -236,7 +237,7 @@ seq 1 15 | /usr/bin/time -v -o tmp/t11/time_capped.txt xargs -P 15 -I{} .venv/bi
 ```
 ssh $D 'set -e
 set -a; source "$HOME/.my_vars"; set +a
-cd ~/projects/'"$PROJ"'
+cd ~/ssh_exp/'"$PROJ"'
 mkdir -p tmp/t12
 # gate: parse time.txt, exit non-zero on violation
 cat > tmp/t12/gate.sh <<"SH"
@@ -319,18 +320,18 @@ curl -L -sS -o /dev/null --max-time 15 -w 'S speed=%{speed_download} http=%{http
 ssh $D 'curl -L -sS -o /dev/null --max-time 15 -w "D speed=%{speed_download} http=%{http_code}\n" "'"$URL_OK"'"'
 
 # (b) 3 fast remote failures, then local download + transfer + checksum
-ssh $D "mkdir -p ~/projects/$PROJ"
+ssh $D "mkdir -p ~/ssh_exp/$PROJ"
 ok=0
 for i in 1 2 3; do
-  ssh $D "curl -sS -C - --connect-timeout 3 --max-time 10 -o ~/projects/$PROJ/dead.bin '$URL_DEAD'" && { ok=1; break; }
+  ssh $D "curl -sS -C - --connect-timeout 3 --max-time 10 -o ~/ssh_exp/$PROJ/dead.bin '$URL_DEAD'" && { ok=1; break; }
   [ "$i" = 3 ] || sleep 2
 done
 [ "$ok" = 0 ] && echo "REMOTE-FAIL-3x (expected)"
 mkdir -p tmp
 curl -L -sS -o tmp/t14-fallback.bin "$URL_OK"
-rsync -avz tmp/t14-fallback.bin "$D:~/projects/$PROJ/t14-fallback.bin"
+rsync -avz tmp/t14-fallback.bin "$D:~/ssh_exp/$PROJ/t14-fallback.bin"
 S_SUM=$( (shasum -a 256 tmp/t14-fallback.bin || sha256sum tmp/t14-fallback.bin) | cut -d" " -f1 )
-D_SUM=$( ssh $D '(shasum -a 256 ~/projects/'"$PROJ"'/t14-fallback.bin || sha256sum ~/projects/'"$PROJ"'/t14-fallback.bin) | cut -d" " -f1' )
+D_SUM=$( ssh $D '(shasum -a 256 ~/ssh_exp/'"$PROJ"'/t14-fallback.bin || sha256sum ~/ssh_exp/'"$PROJ"'/t14-fallback.bin) | cut -d" " -f1' )
 echo "S=$S_SUM"; echo "D=$D_SUM"
 [ -n "$S_SUM" ] && [ "$S_SUM" = "$D_SUM" ] && echo "TRANSFER-OK"
 
@@ -364,7 +365,7 @@ hardcoded 15; (c) the budget is clamped to the box's real core count.
 ```
 ssh $D 'set -e
 set -a; source "$HOME/.my_vars"; set +a
-cd ~/projects/'"$PROJ"'
+cd ~/ssh_exp/'"$PROJ"'
 mkdir -p tmp/t15
 cat > tmp/t15/gate.sh <<"SH"
 #!/bin/sh
@@ -402,6 +403,32 @@ echo "effective BUDGET=$BUDGET (cores=$CORES)"'
 
 ---
 
+## T16 — Artifacts under `~/ssh_exp/`, nothing leaks into `$HOME`  *(skill §1, §1a, §3.1, §6, §7)*
+
+**Goal:** prove the anchored wrapper is what keeps `$HOME` clean. (a) A representative experiment run through the §1a wrapper — which supplies the `cd`, while the command itself uses only relative paths — lands entirely under `~/ssh_exp/$PROJ/` and leaves `$HOME`'s top level unchanged. (b) Negative control: the §6 leak audit *detects* a deliberate `$HOME` leak, and the probe is removed in the same remote command so it cannot linger.
+
+```
+mkdir -p tmp
+# (a) baseline snapshot of $HOME top level, then a real experiment via the anchored wrapper
+ssh $D 'ls -A ~ | sort' > tmp/t16-home-before.txt
+ssh $D 'set -a; source "$HOME/.my_vars"; set +a; cd ~/ssh_exp/'"$PROJ"' && EXP=tmp/$(date +%Y%m%d-%H%M)-t16 && mkdir -p "$EXP" && /usr/bin/time -v -o "$EXP/time.txt" sh -c "echo t16-experiment; seq 1 3" 2>&1 | tee "$EXP/log.txt"'
+rsync -avz "$D:~/ssh_exp/$PROJ/tmp/" ./tmp/
+ssh $D 'ls -A ~ | sort' > tmp/t16-home-after.txt
+ssh $D 'ls ~/ssh_exp/'"$PROJ"'/tmp/*-t16/ && echo "ARTIFACT-UNDER-SSH_EXP"'
+if diff tmp/t16-home-before.txt tmp/t16-home-after.txt; then echo "NO-HOME-LEAK"; else echo "HOME-LEAK (see diff above)"; fi
+
+# (b) negative control: plant a leak, the audit must catch it, probe removed in the same command
+ssh $D 'touch ~/t16-leak-probe && ls -A ~ | sort; rm -f ~/t16-leak-probe' > tmp/t16-home-leak.txt
+diff tmp/t16-home-before.txt tmp/t16-home-leak.txt > /dev/null || echo "LEAK-DETECTED (expected)"
+ssh $D 'test ! -e ~/t16-leak-probe && echo "PROBE-CLEANED"'
+```
+
+**Pass:**
+- (a) `ls` lists `log.txt` and `time.txt` under `tmp/<ts>-t16/`, then `ARTIFACT-UNDER-SSH_EXP`; the `diff` prints nothing and `NO-HOME-LEAK` appears. Locally, `./tmp/*-t16/log.txt` contains `t16-experiment`.
+- (b) prints `LEAK-DETECTED (expected)` and `PROBE-CLEANED`.
+
+---
+
 ## Result summary
 
 | Test | Rule | Result |
@@ -422,11 +449,12 @@ echo "effective BUDGET=$BUDGET (cores=$CORES)"'
 | T13 | connection retry 5 × 10 s then abort | ☐ PASS / ☐ FAIL |
 | T14 | download fallback (probe → remote-first → local transfer → report) | ☐ PASS / ☐ FAIL |
 | T15 | user-granted budget override (default 15 → user-set, clamped) | ☐ PASS / ☐ FAIL |
+| T16 | artifacts under `~/ssh_exp/`, no `$HOME` leak (+ audit negative control) | ☐ PASS / ☐ FAIL |
 
-**Gate:** all sixteen must be PASS before copying `SKILL.md` to `~/.config/opencode/skills/ssh/`.
+**Gate:** all seventeen must be PASS before copying `SKILL.md` to `~/.config/opencode/skills/ssh/`.
 
 ## Cleanup (after the gate passes)
 ```
-ssh $D "rm -rf ~/projects/$PROJ"
-rm -rf ./tmp src
+ssh $D "rm -rf ~/ssh_exp/$PROJ"
+rm -rf ./tmp src op.md
 ```

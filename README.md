@@ -15,7 +15,7 @@ When a task involves running experiments or builds on a remote server, the skill
 - Sync scope (whole project vs. needed files) is decided per task.
 
 **Remote (`$D`)**
-- No `/tmp` — scratch work goes in a project-local `./tmp/YYYYMMDD-HHMM-<slug>/`.
+- No `/tmp`, nothing loose in `$HOME` — every project lives under `~/ssh_exp/<project>/` (`$R`, named after the local project directory), scratch work goes in `$R/tmp/YYYYMMDD-HHMM-<slug>/`, and every remote file command is anchored with `cd "$R" &&` before anything relative runs (a bare `ssh <D>` starts in `$HOME`).
 - No `sudo`/root — dependencies install as a normal user:
   - sources/builds → `~/toolset/`
   - binaries/symlinks → `~/.local/` (`~/.local/bin` on `PATH`)
@@ -81,12 +81,12 @@ After restart, the skill auto-triggers whenever a task mentions running experime
 
 ## Validating the install
 
-Open [`tests/TESTS.md`](./tests/TESTS.md) and run the T0–T15 checklist against a chosen host. Each test targets one skill rule (connectivity, non-root, no-`/tmp`, `~/toolset`+`~/.local`, env probe, venv, parallelism ≤15, log+`op.md` round-trip, rebuild-on-`$D`, self-resolution, `~/.my_vars` sourcing, thread budget + hard gate, gate rejection control, connection retry policy, download fallback, budget override). All sixteen must pass before trusting the install. The checklist creates a throwaway `~/projects/ssh-skill-test/` on the target and cleans it up at the end.
+Open [`tests/TESTS.md`](./tests/TESTS.md) and run the T0–T16 checklist against a chosen host. Each test targets one skill rule (connectivity, non-root, no-`/tmp`, `~/toolset`+`~/.local`, env probe, venv, parallelism ≤15, log+`op.md` round-trip, rebuild-on-`$D`, self-resolution, `~/.my_vars` sourcing, thread budget + hard gate, gate rejection control, connection retry policy, download fallback, budget override, `$HOME`-leak guard). All seventeen must pass before trusting the install. The checklist creates a throwaway `~/ssh_exp/ssh-skill-test/` on the target and cleans it up at the end.
 
 ## Customizing
 
 - **Default host preference** — the skill asks whenever more than one `Host` exists. To bias it toward a specific box, keep a single primary `Host` in `~/.ssh/config` (or trim candidates).
-- **Remote project base** — defaults to `~/projects/<name>`. Edit the sync patterns in `SKILL.md` §4 to change this.
+- **Remote project base** — defaults to `~/ssh_exp/<name>` (`$R`, derived from the local project directory name). It is defined once in `SKILL.md` §1 and every §3/§4/§5/§6 path follows from it, so change it there — editing only the §4 sync patterns leaves the write rules unanchored.
 - **Excludes** — extend the `rsync --exclude` list in `SKILL.md` §4 to match your project's artifacts.
 
 ## Files of interest

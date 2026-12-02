@@ -8,7 +8,7 @@ description: Use when running experiments or builds on a remote compute server o
 Separates thinking (local, `$S`) from heavy computation (remote, `$D`). Only
 executable scripts/plans and logs cross the wire — **never call an LLM on `$D`**.
 
-Notation: `$S` = local machine, `$D` = remote server, `<D>` = the chosen ssh host alias.
+Notation: `$S` = local machine, `$D` = remote server, `<D>` = the chosen ssh host alias, `$R` = remote project root `$HOME/ssh_exp/$PROJ` (§1).
 
 ## When to apply
 
@@ -78,19 +78,31 @@ Decide from the output (auto-detect first, install only what's missing):
   on <D>" → `BUDGET=20`); clamp it to `CORES` if the user asked for more than
   the box has, and tell them. Never raise the budget yourself because a run
   is slow or failed. Every rule below (§3.6, §3.7, §6) uses `$BUDGET`.
+- Fix the remote project root. `$PROJ` = the local project directory name
+  (basename of the local project root — git toplevel if inside a repo, else
+  cwd; sanitize to `[A-Za-z0-9._-]`). `$R` = `$HOME/ssh_exp/$PROJ` — the
+  only place on `$D` where this project's files live. Create it once per
+  session: `ssh <D> 'mkdir -p "$HOME/ssh_exp/$PROJ"'`. Every later remote
+  command is anchored to `$R` (§1a, §3.1); nothing is written loose in
+  `$HOME`.
 
 ### 1a. Source `$HOME/.my_vars` (every session)
 
 `$D` maintains a file `$HOME/.my_vars` of environment variables pointing to
 useful tools/benchmarks. **Every** remote shell that runs an experiment or
-build must export these first:
+build must export these first — and anchor into the project root `$R` (§1):
 
 ```
-ssh <D> 'set -a; source "$HOME/.my_vars"; set +a; <your command>'
+ssh <D> 'set -a; source "$HOME/.my_vars"; set +a; cd "$HOME/ssh_exp/$PROJ" && <your command>'
 ```
 
 `set -a` makes every assignment in the file an exported env var; `set +a`
-turns that off after. After sourcing, list what was loaded so you know which
+turns that off after. The trailing `cd "$R" &&` is load-bearing: a
+non-interactive `ssh <D> '<cmd>'` starts in `$HOME`, so without it every
+relative `./tmp/...` path lands loose in `$HOME`. The `&&` makes a missing
+`$R` abort the command instead of falling through. For a multi-line script,
+`&&` only guards the first line — end that line with `cd "$R" || exit 1`
+instead. After sourcing, list what was loaded so you know which
 tools/benchmarks are available:
 
 ```
@@ -109,7 +121,12 @@ it to the user — they may need to create it on `$D`. Never write secrets from
 
 ## 3. Remote rules (`$D`)
 
-1. **No `/tmp`.** Use a project-local temp dir: `./tmp/`. Every experiment lives in its own folder `./tmp/YYYYMMDD-HHMM-<slug>/`.
+1. **No `/tmp`, nothing loose in `$HOME`.** The remote project root is `$R`
+   = `$HOME/ssh_exp/$PROJ` (§1). **Every remote command that touches files
+   starts with `cd "$R" &&`** (the §1a wrapper does this) — never rely on
+   the login cwd. Scratch lives in a project-local temp dir `./tmp/`; every
+   experiment gets its own folder, created first with
+   `mkdir -p ./tmp/YYYYMMDD-HHMM-<slug>/`.
 2. **No root, no sudo.** Anything that seems to need elevated privilege must instead be installed as a non-root user.
 3. **Dependency layout:**
    - Sources / builds → `~/toolset/` (e.g. `~/toolset/foo-1.2/`).
@@ -117,7 +134,7 @@ it to the user — they may need to create it on `$D`. Never write secrets from
    - Put `~/.local/bin` on PATH: `export PATH="$HOME/.local/bin:$PATH"` (append to `~/.bashrc`/`~/.zshrc` if it should persist for the session).
    - Python packages go into the project venv, not system site-packages.
 4. **Source `$HOME/.my_vars` before every experiment/build.** Prefix each remote command with `set -a; source "$HOME/.my_vars"; set +a;` (see §1a). This makes tool/benchmark paths from the file available to the run.
-5. **Log every experiment.** Capture stdout+stderr with `2>&1 | tee ./tmp/<exp>/log.txt`.
+5. **Log every experiment.** After `mkdir -p ./tmp/<exp>` (§3.1), capture stdout+stderr with `2>&1 | tee ./tmp/<exp>/log.txt`.
 6. **Total thread budget: ≤ `$BUDGET` cores for the whole run (default 15).**
    `$BUDGET` is fixed once per session in §1: 15 unless the user explicitly
    granted a different cap — never raised on your own initiative. The budget
@@ -129,6 +146,7 @@ it to the user — they may need to create it on `$D`. Never write secrets from
    threads saturates the whole box. So every experiment prefix extends §1a
    with thread caps:
    ```
+   cd "$HOME/ssh_exp/$PROJ"
    set -a; source "$HOME/.my_vars"; set +a
    T=1                                    # choose so that outer_jobs × T ≤ $BUDGET
    export OMP_NUM_THREADS=$T OPENBLAS_NUM_THREADS=$T MKL_NUM_THREADS=$T \
@@ -161,22 +179,24 @@ it to the user — they may need to create it on `$D`. Never write secrets from
 
 ## 4. Sync patterns (`$S` ↔ `$D`)
 
-Let `$PROJ` = project name, remote base `~/projects/$PROJ`.
+Remote base is `$R` = `~/ssh_exp/$PROJ` (§1); the sync source is the local
+project root (`./`).
 
-Up (source only; exclude build artifacts and secrets):
+Up (source only; exclude build artifacts, scratch and secrets — and `op.md`,
+which is owned by `$D` and must never be overwritten or deleted by a push):
 ```
 rsync -avz --delete \
   --exclude='.git/' --exclude='node_modules/' --exclude='__pycache__/' \
   --exclude='.venv/' --exclude='env/' --exclude='tmp/' \
   --exclude='*.o' --exclude='*.pyc' --exclude='build/' --exclude='dist/' \
-  --exclude='.env' \
-  ./ "<D>:~/projects/$PROJ/"
+  --exclude='.env' --exclude='op.md' \
+  ./ "<D>:~/ssh_exp/$PROJ/"
 ```
 
 Down (results + op.md + logs only):
 ```
-rsync -avz "<D>:~/projects/$PROJ/tmp/" ./tmp/
-rsync -avz "<D>:~/projects/$PROJ/op.md" ./op.md
+rsync -avz "<D>:~/ssh_exp/$PROJ/tmp/" ./tmp/
+rsync -avz "<D>:~/ssh_exp/$PROJ/op.md" ./op.md
 ```
 
 Never sync secrets (`.env` with keys, credentials, private tokens).
@@ -217,8 +237,10 @@ for i in 1 2 3; do
 done
 ```
 
-Verify exit 0 (and the published checksum, if any). Tool/tarball downloads →
-`~/toolset/` (§3.3); datasets → inside the project dir. Never `/tmp`.
+Verify exit 0 (and the published checksum, if any). `<dest-on-D>` must be an
+absolute path: tool/tarball downloads → `~/toolset/` (§3.3); datasets and
+other project inputs → under `$R` (e.g. `$R/data/`, or wherever the project
+expects them). Never `/tmp`, never `$HOME`.
 
 **3. Remote unhealthy, or the 3 attempts failed → download on `$S`, transfer
 up.** Same 3-attempt loop on `$S`, then push to the same path:
@@ -236,8 +258,9 @@ speeds.
 
 ## 5. `op.md` convention
 
-`op.md` is an append-only log of what was done on `$D`. One section per
-session/experiment:
+`op.md` is an append-only log of what was done on `$D`. It lives at
+`$R/op.md` — never `$HOME/op.md`, never inside `tmp/` — and is only ever
+appended to (`>>`) from `$D`. One section per session/experiment:
 
 ```
 ## YYYY-MM-DD HH:MM <slug>
@@ -255,15 +278,23 @@ session/experiment:
 
 ## 6. Review on `$S` (after each remote run)
 
-1. Pull `op.md` + the relevant `tmp/` logs to `$S`.
-2. Check for errors; audit the `- Cores:` line (must be ≤ the session budget `$BUDGET` from §1 and not FAIL); if `- Downloads:` shows a fallback transfer, confirm the file's checksum on `$D` matches; verify the result matches what was expected.
-3. If errors → fix the script/plan on `$S`, re-push, re-run. Do **not** edit experiment logic "live" on `$D`.
-4. Report findings to the user with `path:line` references.
+1. Pull `$R/op.md` + the relevant `$R/tmp/` logs to `$S` (§4 down-patterns).
+2. **Audit for `$HOME` leaks:** `ssh <D> 'ls -A ~'` must show no `tmp/`,
+   `op.md`, `log.txt`, `time.txt` or `results/` at the top level — the only
+   skill-owned entries allowed there are `ssh_exp/`, `toolset/`, `.local/`
+   and `.my_vars`. If something leaked, move it into `$R` and find the
+   command that skipped the `cd "$R" &&` anchor.
+3. Check for errors; audit the `- Cores:` line (must be ≤ the session budget `$BUDGET` from §1 and not FAIL); if `- Downloads:` shows a fallback transfer, confirm the file's checksum on `$D` matches; verify the result matches what was expected.
+4. If errors → fix the script/plan on `$S`, re-push, re-run. Do **not** edit experiment logic "live" on `$D`.
+5. Report findings to the user with `path:line` references.
 
 ## 7. Hard constraints (never violate)
 
 - No LLM on `$D` — only executable scripts/plans cross the wire.
 - No `sudo`, no `/tmp`, no heavy compute on `$S`.
+- Nothing is written directly under `$HOME` — every remote file command is
+  anchored with `cd "$R" &&` (§3.1); only `$R`, `~/toolset`, `~/.local`,
+  `~/.my_vars` are legitimate top-level targets.
 - No hardcoded hostnames/credentials — resolve from `~/.ssh/config` or ask.
 - Never exceed the session thread budget `$BUDGET` — 15 unless the user
   explicitly raised it for this session (§1); you may never raise it yourself.
